@@ -26,6 +26,9 @@ from .presets import PRESETS
 
 SR = 16000
 BLOCK = SR // 2  # read half a second at a time
+# No temperature fallback: over unclear audio Whisper's retries can take 10 s or more, and a live caption
+# that late is useless. One pass, beam search as in file mode.
+LIVE_DECODE = {**engine.DECODE, "temperature": 0.0}
 
 
 def ffmpeg_cmd(source: str, realtime: bool) -> list[str]:
@@ -127,11 +130,14 @@ def main(argv=None) -> int:
         threading.Thread(target=reader, args=(proc, q), daemon=True).start()
         print(f"listening to {a.source} (Ctrl-C to stop)", file=sys.stderr, flush=True)
 
-        buf, offset, ended, t_start = np.zeros(0, np.float32), 0, False, time.time()
+        buf, offset, ended = np.zeros(0, np.float32), 0, False
+        # When the stream's audio started, in wall-clock time, for the lag figure. ffmpeg holds the first
+        # seconds of a network stream while probing and then releases them at once, so the start is the
+        # smallest (arrival time - audio received so far) seen, not the first arrival.
+        t_start, received = float("inf"), 0
         try:
             while not ended:
-                block = q.get()
-                blocks = [block]
+                blocks = [q.get()]
                 while not q.empty():           # catch up on everything that arrived meanwhile
                     blocks.append(q.get())
                 if blocks[-1] is None:      # ffmpeg finished (end of file or stream closed)
@@ -139,10 +145,12 @@ def main(argv=None) -> int:
                     blocks.pop()
                 if blocks:
                     buf = np.concatenate([buf, *blocks])
+                    received += sum(len(b) for b in blocks)
+                    t_start = min(t_start, time.time() - received / SR)
                 while len(buf) and (c := cutter.cut(buf) or (cutter.flush(buf) if ended else None)):
                     kind, s, e = c
                     if kind == "speech":
-                        segs, _ = model.transcribe(buf[s:e], language=a.lang, **engine.DECODE)
+                        segs, _ = model.transcribe(buf[s:e], language=a.lang, **LIVE_DECODE)
                         text = " ".join(g.text.strip() for g in segs if not filters.is_junk(g.text))
                         if text:
                             emit((offset + s) / SR, (offset + e) / SR, text, t_start)
