@@ -20,3 +20,11 @@ def test_tags_and_music_are_junk():
         assert is_junk(t), t
     for t in ["Diolch", "[Music] Bore da", "Iawn."]:
         assert not is_junk(t), t
+
+
+def test_hallucination_signs():
+    from trawsgrifio.filters import looks_hallucinated
+    assert looks_hallucinated(5.1, -0.3, 0.0)        # "mefodd mefodd mefodd ..."
+    assert looks_hallucinated(1.4, -1.3, 0.8)        # not speech, and unsure
+    assert not looks_hallucinated(1.5, -0.4, 0.05)   # ordinary speech
+    assert not looks_hallucinated(1.5, -1.3, 0.1)    # unsure but speech: keep it

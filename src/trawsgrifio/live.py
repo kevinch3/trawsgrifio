@@ -183,7 +183,8 @@ def main(argv=None) -> int:
                     if kind == "speech":
                         lang = chooser.choose(buf[s:e]) if chooser else a.lang
                         segs, _ = models[lang].transcribe(buf[s:e], language=lang, initial_prompt=prompt, **LIVE_DECODE)
-                        text = " ".join(g.text.strip() for g in segs if not filters.is_junk(g.text))
+                        text = " ".join(g.text.strip() for g in segs if not filters.is_junk(g.text)
+                                        and not filters.looks_hallucinated(g.compression_ratio, g.avg_logprob, g.no_speech_prob))
                         if text:
                             emit((offset + s) / SR, (offset + e) / SR, text, t_start, lang)
                     buf, offset = buf[e:], offset + e
