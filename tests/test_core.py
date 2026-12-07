@@ -64,3 +64,15 @@ def test_gpu_lock(monkeypatch, tmp_path):
         assert (tmp_path / "l").exists()
     with gpu_lock(False):
         pass
+
+
+def test_faster_whisper_can_read_audio(tmp_path):
+    """Catches library combinations that break audio decoding (PyAV 19 vs faster-whisper 1.2.1)."""
+    import shutil, subprocess
+    import pytest
+    from faster_whisper import decode_audio
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not installed")
+    f = tmp_path / "tone.m4a"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=1", "-ac", "1", str(f)], check=True)
+    assert len(decode_audio(str(f))) > 15000

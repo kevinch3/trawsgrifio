@@ -8,4 +8,4 @@ IMAGE=${TRAWSGRIFIO_IMAGE:-trawsgrifio}
 mkdir -p "$MODELS"
 exec docker run --rm --gpus all --init \
   -v "$MODELS":/models -v "$PWD":/work -w /work \
-  -u "$(id -u):$(id -g)" "$IMAGE" "$@"
+  ${HF_TOKEN:+-e HF_TOKEN} -u "$(id -u):$(id -g)" "$IMAGE" "$@"
