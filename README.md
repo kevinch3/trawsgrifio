@@ -12,7 +12,7 @@ music, applause and hall noise Whisper invents text.
 
 ```sh
 docker run --rm --gpus all -v whisper-models:/models -v "$PWD":/work \
-  ghcr.io/OWNER/trawsgrifio recording.mp4 --lang cy --format vtt,txt
+  ghcr.io/kevinch3/trawsgrifio recording.mp4 --lang cy --format vtt,txt
 ```
 
 Models download into the `whisper-models` volume on the first run and are reused afterwards.
@@ -21,7 +21,7 @@ Files must be inside the current folder (it is mounted at `/work`). `bin/trawsgr
 ## Without Docker (CPU or GPU)
 
 ```sh
-uv tool install git+https://github.com/OWNER/trawsgrifio   # or pipx install ...
+uv tool install git+https://github.com/kevinch3/trawsgrifio   # or pipx install ...
 trawsgrifio recording.m4a --lang cy --device cpu
 ```
 
