@@ -1,31 +1,48 @@
-"""One GPU job at a time: a second process ran the 8 GB card out of memory and killed both
-(2026-11-22). The lock file lives in the shared models volume, so it holds across containers."""
+"""One job per GPU: two processes on one 8 GB card ran it out of memory and killed both (2026-11-22).
+Each GPU has its own lock file next to the model cache (shared by every container through the
+volume). A job takes the first free GPU, or waits until one frees up."""
 import fcntl
 import os
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
 
-def lock_path() -> Path:
-    base = os.environ.get("TRAWSGRIFIO_LOCK") or os.path.join(os.environ.get("HF_HOME", Path.home() / ".cache"), ".gpu.lock")
-    return Path(base)
+def lock_dir() -> Path:
+    d = os.environ.get("TRAWSGRIFIO_LOCK_DIR") or os.environ.get("HF_HOME") or Path.home() / ".cache"
+    return Path(d)
 
 
 @contextmanager
-def gpu_lock(enabled: bool = True):
-    if not enabled:
-        yield
-        return
-    p = lock_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with open(p, "w") as f:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print(f"waiting for the GPU (another job holds {p})", file=sys.stderr, flush=True)
-            fcntl.flock(f, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(f, fcntl.LOCK_UN)
+def claim_gpu(count: int, only: int | None = None, poll: float = 5.0):
+    """Yield the index of a free GPU while holding its lock. `only` pins one GPU."""
+    indexes = [only] if only is not None else list(range(max(count, 1)))
+    d = lock_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    files = {i: open(d / f".gpu{i}.lock", "w") for i in indexes}
+    try:
+        waiting = False
+        while True:
+            for i, f in files.items():
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                try:
+                    yield i
+                finally:
+                    fcntl.flock(f, fcntl.LOCK_UN)
+                return
+            if not waiting:
+                print(f"waiting for a free GPU ({len(indexes)} busy)", file=sys.stderr, flush=True)
+                waiting = True
+            time.sleep(poll)
+    finally:
+        for f in files.values():
+            f.close()
+
+
+@contextmanager
+def no_gpu():
+    yield 0

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Run trawsgrifio in Docker on the GPU(s), on files in the current folder.
+#   trawsgrifio-docker recording.mp4 --lang cy --format vtt,txt
+# TRAWSGRIFIO_MODELS  model cache on the host (downloaded once)   default ~/.cache/trawsgrifio
+# TRAWSGRIFIO_IMAGE   image to run                                 default ghcr.io/kevinch3/trawsgrifio:latest
+set -euo pipefail
+MODELS=${TRAWSGRIFIO_MODELS:-${XDG_CACHE_HOME:-$HOME/.cache}/trawsgrifio}
+IMAGE=${TRAWSGRIFIO_IMAGE:-ghcr.io/kevinch3/trawsgrifio:latest}
+mkdir -p "$MODELS"
+exec docker run --rm --gpus all --init \
+  -v "$MODELS":/models -v "$PWD":/work -w /work \
+  ${HF_TOKEN:+-e HF_TOKEN} -u "$(id -u):$(id -g)" "$IMAGE" "$@"

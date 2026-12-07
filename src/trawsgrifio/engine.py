@@ -19,16 +19,26 @@ class Result:
     segments: list[dict]  # {"s", "e", "text", "lp", "ns", "cr"}
 
 
+def cuda_count() -> int:
+    import ctranslate2
+    return ctranslate2.get_cuda_device_count()
+
+
 def resolve_device(device: str) -> str:
     if device != "auto":
         return device
-    import ctranslate2
-    return "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
+    return "cuda" if cuda_count() > 0 else "cpu"
 
 
-def load(model: str, device: str, threads: int = 0):
+def load(model: str, device: str, threads: int = 0, index: int = 0):
+    """Load from the local cache with no network at all; download only on first use."""
     from faster_whisper import WhisperModel
-    return WhisperModel(model, device=device, compute_type="int8", cpu_threads=threads)
+    from huggingface_hub.errors import LocalEntryNotFoundError
+    kw = dict(device=device, device_index=index, compute_type="int8", cpu_threads=threads)
+    try:
+        return WhisperModel(model, local_files_only=True, **kw)
+    except LocalEntryNotFoundError:
+        return WhisperModel(model, **kw)
 
 
 def _rows(segs, offset: float) -> list[dict]:

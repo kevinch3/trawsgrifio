@@ -6,7 +6,7 @@ from pathlib import Path
 
 from . import __version__, engine, writers
 from .filters import pick_language
-from .gpulock import gpu_lock
+from .gpulock import claim_gpu, no_gpu
 from .presets import DETECT_MODEL, PRESETS
 
 MEDIA = {".m4a", ".mp3", ".mp4", ".wav", ".ogg", ".opus", ".flac", ".webm", ".mkv", ".aac", ".mov"}
@@ -37,6 +37,7 @@ def parse(argv=None):
     ap.add_argument("--ids", help="file of ids (one per line or comma-separated), looked up in --audio-dir")
     ap.add_argument("--audio-dir", default="audio")
     ap.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
+    ap.add_argument("--gpu", type=int, help="use this GPU index only (default: first free one)")
     ap.add_argument("--threads", type=int, default=0, help="CPU threads (0: library default)")
     ap.add_argument("--force", action="store_true", help="redo files that already have output")
     ap.add_argument("--version", action="version", version=__version__)
@@ -64,18 +65,23 @@ def main(argv=None) -> int:
     device = engine.resolve_device(a.device)
     preset = PRESETS[a.lang]
     failed = 0
-    with gpu_lock(device == "cuda"):
+    slot = claim_gpu(engine.cuda_count(), a.gpu) if device == "cuda" else no_gpu()
+    with slot as index:
         models: dict[str, object] = {}
+        loading = [0.0]  # seconds spent loading models, kept out of each file's time
+        where = f"cuda:{index}" if device == "cuda" else "cpu"
 
         def get(name):
             if name not in models:
-                log(f"loading {name} on {device}")
-                models[name] = engine.load(name, device, a.threads)
+                t0 = time.time()
+                models[name] = engine.load(name, device, a.threads, index)
+                loading[0] += time.time() - t0
+                log(f"loaded {name} on {where} in {time.time() - t0:.0f}s")
             return models[name]
 
         for p in todo:
-            t = time.time()
             try:
+                t, l0 = time.time(), loading[0]
                 lang, det, prob = preset.language, None, None
                 if lang is None:
                     det, prob = engine.detect(get(DETECT_MODEL), p)
@@ -83,7 +89,8 @@ def main(argv=None) -> int:
                 name = a.model or (PRESETS[lang].model if preset.language is None else preset.model)
                 r = engine.transcribe(get(name), name, p, lang, det, prob)
                 writers.write(r, out, a.formats)
-                log(f"ok {r.id} {lang} {r.duration:.0f}s in {time.time() - t:.0f}s")
+                secs = time.time() - t - (loading[0] - l0)
+                log(f"ok {r.id} {lang} {r.duration:.0f}s in {secs:.0f}s ({secs / max(r.duration, 1):.2f} s per s of audio)")
             except Exception as e:  # keep going; a failed file is retried on the next run
                 failed += 1
                 log(f"error {p.stem}: {e}")

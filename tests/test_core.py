@@ -1,7 +1,9 @@
 from types import SimpleNamespace as NS
 
 from trawsgrifio import audio, engine, writers
-from trawsgrifio.gpulock import gpu_lock
+import threading
+
+from trawsgrifio.gpulock import claim_gpu
 
 
 def seg(start, end, text):
@@ -58,12 +60,24 @@ def test_empty_result_writes_only_json(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["y.json"]
 
 
-def test_gpu_lock(monkeypatch, tmp_path):
-    monkeypatch.setenv("TRAWSGRIFIO_LOCK", str(tmp_path / "l"))
-    with gpu_lock():
-        assert (tmp_path / "l").exists()
-    with gpu_lock(False):
-        pass
+def test_jobs_spread_over_gpus_and_wait_when_all_busy(monkeypatch, tmp_path):
+    monkeypatch.setenv("TRAWSGRIFIO_LOCK_DIR", str(tmp_path))
+    with claim_gpu(2) as a:
+        with claim_gpu(2) as b:
+            assert (a, b) == (0, 1)
+            got = []
+            th = threading.Thread(target=lambda: got.append(claim_gpu(2, poll=0.05).__enter__()))
+            th.start()
+            th.join(0.3)
+            assert got == []          # both busy: the third job waits
+        th.join(2)
+        assert got == [1]             # ...and takes GPU 1 as soon as it frees up
+
+
+def test_pinned_gpu(monkeypatch, tmp_path):
+    monkeypatch.setenv("TRAWSGRIFIO_LOCK_DIR", str(tmp_path))
+    with claim_gpu(2, only=1) as i:
+        assert i == 1
 
 
 def test_faster_whisper_can_read_audio(tmp_path):
