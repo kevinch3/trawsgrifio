@@ -1,0 +1,61 @@
+"""Load a model once and transcribe files chunk by chunk, timestamps shifted to the whole file."""
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import audio, filters
+
+DECODE = dict(beam_size=5, vad_filter=False, condition_on_previous_text=False)
+
+
+@dataclass
+class Result:
+    id: str
+    model: str
+    language: str
+    detected: str | None
+    probability: float | None
+    duration: float
+    segments: list[dict]  # {"s", "e", "text", "lp", "ns", "cr"}
+
+
+def resolve_device(device: str) -> str:
+    if device != "auto":
+        return device
+    import ctranslate2
+    return "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
+
+
+def load(model: str, device: str, threads: int = 0):
+    from faster_whisper import WhisperModel
+    return WhisperModel(model, device=device, compute_type="int8", cpu_threads=threads)
+
+
+def _rows(segs, offset: float) -> list[dict]:
+    return [{"s": round(s.start + offset, 2), "e": round(s.end + offset, 2), "text": s.text.strip(),
+             "lp": round(s.avg_logprob, 3), "ns": round(s.no_speech_prob, 3), "cr": round(s.compression_ratio, 2)}
+            for s in segs if not filters.is_junk(s.text)]
+
+
+def transcribe(model, model_name: str, src: Path, language: str, detected=None, probability=None,
+               chunk: int = audio.CHUNK) -> Result:
+    dur = audio.duration(src)
+    rows: list[dict] = []
+    with tempfile.TemporaryDirectory() as tmp:
+        wav = Path(tmp) / "c.wav"
+        for start in audio.chunk_starts(dur, chunk):
+            audio.cut(src, start, wav, chunk)
+            segs, _ = model.transcribe(str(wav), language=language, **DECODE)
+            rows += _rows(segs, start)
+    if sum(len(r["text"].split()) for r in rows) < filters.MIN_WORDS:
+        rows = []
+    return Result(src.stem, model_name, language, detected, probability, round(dur, 1), rows)
+
+
+def detect(model, src: Path) -> tuple[str, float]:
+    """Whisper's language detection on the first 30 s of the file."""
+    with tempfile.TemporaryDirectory() as tmp:
+        wav = Path(tmp) / "d.wav"
+        audio.cut(src, 0, wav, 30)
+        _, info = model.transcribe(str(wav), **DECODE)
+        return info.language, info.language_probability

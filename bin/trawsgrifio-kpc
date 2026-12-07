@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Run trawsgrifio in Docker on the GPU, on files in the current folder.
+#   trawsgrifio-kpc meirion.mp4 --lang cy --format vtt,txt
+# Models are cached in $TRAWSGRIFIO_MODELS (downloaded once).
+set -euo pipefail
+MODELS=${TRAWSGRIFIO_MODELS:-/mnt/data1tb/whisper-models}
+IMAGE=${TRAWSGRIFIO_IMAGE:-trawsgrifio}
+mkdir -p "$MODELS"
+exec docker run --rm --gpus all --init \
+  -v "$MODELS":/models -v "$PWD":/work -w /work \
+  -u "$(id -u):$(id -g)" "$IMAGE" "$@"
