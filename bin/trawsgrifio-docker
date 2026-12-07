@@ -3,10 +3,13 @@
 #   trawsgrifio-docker recording.mp4 --lang cy --format vtt,txt
 # TRAWSGRIFIO_MODELS  model cache on the host (downloaded once)   default ~/.cache/trawsgrifio
 # TRAWSGRIFIO_IMAGE   image to run                                 default ghcr.io/kevinch3/trawsgrifio:latest
+# TRAWSGRIFIO_DOCKER_ARGS  extra docker args, for live mode, e.g.
+#   "-p 9000:9000/udp"            to receive a stream:  trawsgrifio-docker live 'srt://0.0.0.0:9000?mode=listener'
+#   "--device /dev/snd"           for a microphone:     trawsgrifio-docker live alsa:default
 set -euo pipefail
 MODELS=${TRAWSGRIFIO_MODELS:-${XDG_CACHE_HOME:-$HOME/.cache}/trawsgrifio}
 IMAGE=${TRAWSGRIFIO_IMAGE:-ghcr.io/kevinch3/trawsgrifio:latest}
 mkdir -p "$MODELS"
-exec docker run --rm --gpus all --init \
+exec docker run --rm --gpus all --init ${TRAWSGRIFIO_DOCKER_ARGS:-} \
   -v "$MODELS":/models -v "$PWD":/work -w /work \
   ${HF_TOKEN:+-e HF_TOKEN} -u "$(id -u):$(id -g)" "$IMAGE" "$@"

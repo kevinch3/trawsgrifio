@@ -1,3 +1,4 @@
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 from trawsgrifio import audio, engine, writers
@@ -90,3 +91,19 @@ def test_faster_whisper_can_read_audio(tmp_path):
     f = tmp_path / "tone.m4a"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=1", "-ac", "1", str(f)], check=True)
     assert len(decode_audio(str(f))) > 15000
+
+
+def test_model_without_tokenizer_gets_cached_one(monkeypatch, tmp_path):
+    import faster_whisper.utils, huggingface_hub
+    snap = tmp_path / "snap"; snap.mkdir()
+    for f in ("model.bin", "config.json"):
+        (snap / f).write_text(f)
+    tok = tmp_path / "tok" / "tokenizer.json"; tok.parent.mkdir(); tok.write_text("{}")
+    calls = []
+    monkeypatch.setattr(faster_whisper.utils, "download_model", lambda m, local_files_only: calls.append(local_files_only) or str(snap))
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", lambda *a, local_files_only: str(tok))
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    d = engine.model_dir("org/model-ct2", local_only=True)
+    assert sorted(p.name for p in Path(d).iterdir()) == ["config.json", "model.bin", "tokenizer.json"]
+    assert calls == [True]
+    engine.model_dir("org/model-ct2", local_only=True)   # idempotent: links are replaced, not duplicated

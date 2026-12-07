@@ -1,4 +1,5 @@
 """Load a model once and transcribe files chunk by chunk, timestamps shifted to the whole file."""
+import os
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,15 +31,38 @@ def resolve_device(device: str) -> str:
     return "cuda" if cuda_count() > 0 else "cpu"
 
 
+def model_dir(model: str, local_only: bool) -> str:
+    """Folder with everything faster-whisper needs, tokenizer included.
+
+    Models without a tokenizer.json (techiaith's, for one) make faster-whisper fetch Whisper's tokenizer
+    from the Hugging Face Hub on every load. Here it comes from the cache once, and the model's files
+    plus that tokenizer are linked into one folder that loads with no network at all.
+    """
+    from faster_whisper.utils import download_model
+    from huggingface_hub import hf_hub_download
+    src = Path(model) if Path(model).is_dir() else Path(download_model(model, local_files_only=local_only))
+    if (src / "tokenizer.json").exists():
+        return str(src)
+    tok = hf_hub_download("openai/whisper-tiny", "tokenizer.json", local_files_only=local_only)
+    cache = Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface")
+    merged = cache / "trawsgrifio" / model.replace("/", "--")
+    merged.mkdir(parents=True, exist_ok=True)
+    for f in [*src.iterdir(), Path(tok)]:
+        link = merged / f.name
+        link.unlink(missing_ok=True)
+        link.symlink_to(f.resolve())
+    return str(merged)
+
+
 def load(model: str, device: str, threads: int = 0, index: int = 0):
     """Load from the local cache with no network at all; download only on first use."""
     from faster_whisper import WhisperModel
     from huggingface_hub.errors import LocalEntryNotFoundError
-    kw = dict(device=device, device_index=index, compute_type="int8", cpu_threads=threads)
     try:
-        return WhisperModel(model, local_files_only=True, **kw)
+        path = model_dir(model, local_only=True)
     except LocalEntryNotFoundError:
-        return WhisperModel(model, **kw)
+        path = model_dir(model, local_only=False)
+    return WhisperModel(path, device=device, device_index=index, compute_type="int8", cpu_threads=threads)
 
 
 def _rows(segs, offset: float) -> list[dict]:

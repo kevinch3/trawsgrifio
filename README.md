@@ -42,7 +42,8 @@ Needs `ffmpeg`. Without a GPU it runs on the CPU (int8).
 
 Each model downloads once (about 1.5 GB for Welsh) into the cache: `~/.cache/trawsgrifio` with the Docker
 wrapper, Hugging Face's usual cache otherwise. After that, trawsgrifio loads from the cache **without
-contacting the internet**. It only goes online the first time a model is used.
+contacting the internet** (checked: zero requests), so it works on a machine with no connection. It only
+goes online the first time a model is used.
 
 ## Options
 
@@ -61,6 +62,23 @@ two-GPU machine two jobs run side by side; a third waits until one finishes. `--
 
 Speed, int8, on a Quadro P4000: about 0.2–0.3 s of work per second of audio once the model is loaded
 (loading takes about 20–30 s). On a 6-core Ryzen CPU, about 0.7.
+
+## Live captions
+
+`trawsgrifio live SOURCE` transcribes as people speak. Each phrase is printed when the speaker pauses, about
+1–2 s later on a Quadro P4000 (up to `--max-len`, 15 s, during long unbroken speech).
+
+```sh
+trawsgrifio live "srt://0.0.0.0:9000?mode=listener"   # OBS, or a phone app, sending SRT to this machine
+trawsgrifio live udp://0.0.0.0:5000                   # from another computer: ffmpeg -i <input> -f mpegts udp://HOST:5000
+trawsgrifio live https://example.org/stream.mp3       # an internet radio or stream
+trawsgrifio live pulse:default                        # a microphone (or alsa:hw:0)
+trawsgrifio live talk.m4a --out captions.txt          # a file played at real-time speed, to try it out
+```
+
+With Docker, pass the port or the sound device through the wrapper:
+`TRAWSGRIFIO_DOCKER_ARGS="-p 9000:9000/udp" trawsgrifio-docker live "srt://0.0.0.0:9000?mode=listener"`.
+`--lang` is `cy` or `es` (no `auto` in live mode); `--pause` sets how much silence ends a phrase.
 
 ## JSON output
 

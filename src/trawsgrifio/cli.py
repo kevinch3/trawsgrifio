@@ -1,4 +1,5 @@
-"""trawsgrifio FILE_OR_DIR... [--lang cy|es|auto] [--out DIR] [--format vtt,txt]"""
+"""trawsgrifio FILE_OR_DIR... [--lang cy|es|auto] [--out DIR] [--format vtt,txt]
+   trawsgrifio live SOURCE [--lang cy|es]   (see live.py)"""
 import argparse
 import sys
 import time
@@ -28,7 +29,7 @@ def inputs(args) -> list[Path]:
 
 
 def parse(argv=None):
-    ap = argparse.ArgumentParser(prog="trawsgrifio", description="Welsh / Spanish transcription with Whisper.")
+    ap = argparse.ArgumentParser(prog="trawsgrifio", description="Welsh / Spanish transcription with Whisper. For live captions: trawsgrifio live --help")
     ap.add_argument("paths", nargs="*", help="audio/video files or folders")
     ap.add_argument("--lang", choices=sorted(PRESETS), default="cy", help="preset (default: cy)")
     ap.add_argument("--model", help="override the preset's model (Hugging Face id or CT2 path)")
@@ -56,6 +57,10 @@ def log(msg: str) -> None:
 
 
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["live"]:
+        from . import live
+        return live.main(argv[1:])
     a = parse(argv)
     out = Path(a.out)
     todo = [p for p in inputs(a) if a.force or not (out / f"{p.stem}.json").exists()]
