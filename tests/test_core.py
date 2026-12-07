@@ -107,3 +107,11 @@ def test_model_without_tokenizer_gets_cached_one(monkeypatch, tmp_path):
     assert sorted(p.name for p in Path(d).iterdir()) == ["config.json", "model.bin", "tokenizer.json"]
     assert calls == [True]
     engine.model_dir("org/model-ct2", local_only=True)   # idempotent: links are replaced, not duplicated
+
+
+def test_names_prompt(tmp_path):
+    assert engine.names_prompt(None) is None
+    assert engine.names_prompt("Owen Tudur Jones, Gaiman ,") == "Owen Tudur Jones, Gaiman."
+    f = tmp_path / "names.txt"
+    f.write_text("Owen Tudur Jones\nAmado Nervo\n\n")
+    assert engine.names_prompt(f"@{f}") == "Owen Tudur Jones, Amado Nervo."

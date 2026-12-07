@@ -44,3 +44,23 @@ def test_ffmpeg_sources():
     assert ffmpeg_cmd("pulse:default", False)[4:8] == ["-f", "pulse", "-i", "default"]
     assert "-re" in ffmpeg_cmd("talk.m4a", True)
     assert "-re" not in ffmpeg_cmd("udp://0.0.0.0:5000", False)
+
+
+def test_language_chooser_hysteresis():
+    from trawsgrifio.live import LanguageChooser
+
+    class Detector:
+        def __init__(self, p_es):
+            self.p_es = list(p_es)
+
+        def detect_language(self, audio):
+            p = self.p_es.pop(0)
+            return "es", p, [("es", p), ("cy", 1 - p)]
+
+    c = LanguageChooser(Detector([0.4, 0.9, 0.3, 0.1, 0.5]))
+    assert c.choose(buf(3)) == "cy"     # unsure: stays Welsh
+    assert c.choose(buf(3)) == "es"     # sure it's Spanish
+    assert c.choose(buf(1)) == "es"     # too short to judge: no detection, keeps Spanish
+    assert c.choose(buf(3)) == "es"     # a dip to 0.3 inside Spanish doesn't flip it
+    assert c.choose(buf(3)) == "cy"     # clearly not Spanish
+    assert c.choose(buf(3)) == "cy"     # 0.5 isn't enough to switch back

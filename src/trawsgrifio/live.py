@@ -70,6 +70,30 @@ class Cutter:
         return None
 
 
+class LanguageChooser:
+    """Welsh or Spanish for each phrase, from Whisper turbo's language detection, with hysteresis.
+
+    Welsh is often detected as English, so the decision uses only the probability of Spanish. To avoid
+    flipping on unsure phrases, Welsh switches to Spanish only when p(es) >= to_es, and Spanish back to
+    Welsh only when p(es) < to_cy; anything in between keeps the current language. Phrases shorter than
+    `short` seconds are too short to judge and keep it too. Thresholds come from Patagonian recordings
+    (2026-12-07): mid values (0.25-0.45) inside Spanish speech, 0.95+ for real Spanish inside Welsh events.
+    """
+
+    def __init__(self, detector, short: float = 1.5, to_es: float = 0.6, to_cy: float = 0.2, first: str = "cy"):
+        self.detector, self.short, self.to_es, self.to_cy, self.last = detector, int(short * SR), to_es, to_cy, first
+
+    def choose(self, audio: np.ndarray) -> str:
+        if len(audio) >= self.short:
+            _, _, probs = self.detector.detect_language(audio=audio)
+            p_es = dict(probs).get("es", 0.0)
+            if self.last == "cy" and p_es >= self.to_es:
+                self.last = "es"
+            elif self.last == "es" and p_es < self.to_cy:
+                self.last = "cy"
+        return self.last
+
+
 def silero_vad(buf: np.ndarray) -> list[tuple[int, int]]:
     from faster_whisper.vad import VadOptions, get_speech_timestamps
     opts = VadOptions(min_silence_duration_ms=300, speech_pad_ms=200)
@@ -92,9 +116,11 @@ def reader(proc: subprocess.Popen, q: queue.Queue) -> None:
 def parse(argv):
     ap = argparse.ArgumentParser(prog="trawsgrifio live", description="Live captions from a stream, mic or file.")
     ap.add_argument("source", help="URL, file, pulse:DEVICE or alsa:DEVICE")
-    ap.add_argument("--lang", choices=["cy", "es"], default="cy")
+    ap.add_argument("--lang", choices=["auto", "cy", "es"], default="auto",
+                    help="auto (default): detect each phrase, Welsh to Bangor's model, Spanish to Whisper turbo")
     ap.add_argument("--model", help="override the preset's model")
     ap.add_argument("--out", help="also append captions to this file")
+    ap.add_argument("--names", help='names Whisper should spell right: "Owen Tudur Jones, Gaiman" or @names.txt')
     ap.add_argument("--pause", type=float, default=0.6, help="seconds of silence that end an utterance")
     ap.add_argument("--max-len", type=float, default=15.0, help="longest utterance before a forced cut (s)")
     ap.add_argument("--no-realtime", action="store_true", help="read a file as fast as possible (testing)")
@@ -106,25 +132,30 @@ def parse(argv):
 
 def main(argv=None) -> int:
     a = parse(argv)
-    name = a.model or PRESETS[a.lang].model
+    langs = ["cy", "es"] if a.lang == "auto" else [a.lang]
+    names = {lang: (a.model if a.model and a.lang != "auto" else PRESETS[lang].model) for lang in langs}
     device = engine.resolve_device(a.device)
     is_file = Path(a.source).exists()
     out = open(a.out, "a", encoding="utf-8") if a.out else None
     cutter = Cutter(silero_vad, a.pause, a.max_len)
+    prompt = engine.names_prompt(a.names)
 
-    def emit(start: float, end: float, text: str, t_start: float) -> None:
+    def emit(start: float, end: float, text: str, t_start: float, lang: str) -> None:
         line = f"[{hms(start)}] {text}"
         print(line, flush=True)
         if out:
             out.write(line + "\n")
             out.flush()
         if not a.no_realtime:  # how far the caption trails the speaker
-            print(f"  lag {time.time() - t_start - end:.1f}s", file=sys.stderr, flush=True)
+            print(f"  {lang} lag {time.time() - t_start - end:.1f}s", file=sys.stderr, flush=True)
 
     slot = claim_gpu(engine.cuda_count(), a.gpu) if device == "cuda" else no_gpu()
     with slot as index:
-        print(f"loading {name} on {device}", file=sys.stderr, flush=True)
-        model = engine.load(name, device, a.threads, index)
+        models = {}
+        for lang in langs:
+            print(f"loading {names[lang]} ({lang}) on {device}", file=sys.stderr, flush=True)
+            models[lang] = engine.load(names[lang], device, a.threads, index)
+        chooser = LanguageChooser(models.get("es")) if a.lang == "auto" else None
         proc = subprocess.Popen(ffmpeg_cmd(a.source, is_file and not a.no_realtime), stdout=subprocess.PIPE)
         q: queue.Queue = queue.Queue()
         threading.Thread(target=reader, args=(proc, q), daemon=True).start()
@@ -150,10 +181,11 @@ def main(argv=None) -> int:
                 while len(buf) and (c := cutter.cut(buf) or (cutter.flush(buf) if ended else None)):
                     kind, s, e = c
                     if kind == "speech":
-                        segs, _ = model.transcribe(buf[s:e], language=a.lang, **LIVE_DECODE)
+                        lang = chooser.choose(buf[s:e]) if chooser else a.lang
+                        segs, _ = models[lang].transcribe(buf[s:e], language=lang, initial_prompt=prompt, **LIVE_DECODE)
                         text = " ".join(g.text.strip() for g in segs if not filters.is_junk(g.text))
                         if text:
-                            emit((offset + s) / SR, (offset + e) / SR, text, t_start)
+                            emit((offset + s) / SR, (offset + e) / SR, text, t_start, lang)
                     buf, offset = buf[e:], offset + e
         except KeyboardInterrupt:
             pass

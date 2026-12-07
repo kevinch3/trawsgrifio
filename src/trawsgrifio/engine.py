@@ -65,6 +65,20 @@ def load(model: str, device: str, threads: int = 0, index: int = 0):
     return WhisperModel(path, device=device, device_index=index, compute_type="int8", cpu_threads=threads)
 
 
+def names_prompt(arg: str | None) -> str | None:
+    """--names: a comma-separated list, or @FILE with one name per line -> Whisper's initial prompt.
+
+    Whisper can't know proper names (poets, competitors, places); naming them in the prompt makes it
+    spell them that way, e.g. "Owen Tudur Jones" instead of "Owen Didier Jones". Whisper reads at most
+    224 prompt tokens, so keep the list to the names that matter (roughly 40-60 names).
+    """
+    if not arg:
+        return None
+    text = Path(arg[1:]).read_text(encoding="utf-8") if arg.startswith("@") else arg
+    names = [n.strip() for n in text.replace("\n", ",").split(",") if n.strip()]
+    return ", ".join(names) + "." if names else None
+
+
 def _rows(segs, offset: float) -> list[dict]:
     return [{"s": round(s.start + offset, 2), "e": round(s.end + offset, 2), "text": s.text.strip(),
              "lp": round(s.avg_logprob, 3), "ns": round(s.no_speech_prob, 3), "cr": round(s.compression_ratio, 2)}
@@ -72,14 +86,14 @@ def _rows(segs, offset: float) -> list[dict]:
 
 
 def transcribe(model, model_name: str, src: Path, language: str, detected=None, probability=None,
-               chunk: int = audio.CHUNK) -> Result:
+               chunk: int = audio.CHUNK, prompt: str | None = None) -> Result:
     dur = audio.duration(src)
     rows: list[dict] = []
     with tempfile.TemporaryDirectory() as tmp:
         wav = Path(tmp) / "c.wav"
         for start in audio.chunk_starts(dur, chunk):
             audio.cut(src, start, wav, chunk)
-            segs, _ = model.transcribe(str(wav), language=language, **DECODE)
+            segs, _ = model.transcribe(str(wav), language=language, initial_prompt=prompt, **DECODE)
             rows += _rows(segs, start)
     if sum(len(r["text"].split()) for r in rows) < filters.MIN_WORDS:
         rows = []

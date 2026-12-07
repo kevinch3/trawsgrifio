@@ -33,6 +33,7 @@ def parse(argv=None):
     ap.add_argument("paths", nargs="*", help="audio/video files or folders")
     ap.add_argument("--lang", choices=sorted(PRESETS), default="cy", help="preset (default: cy)")
     ap.add_argument("--model", help="override the preset's model (Hugging Face id or CT2 path)")
+    ap.add_argument("--names", help='names Whisper should spell right: "Owen Tudur Jones, Gaiman" or @names.txt')
     ap.add_argument("--out", default="out", help="output folder (default: out)")
     ap.add_argument("--format", default="json,vtt", help="comma list of json,vtt,srt,txt (json is always written)")
     ap.add_argument("--ids", help="file of ids (one per line or comma-separated), looked up in --audio-dir")
@@ -69,6 +70,7 @@ def main(argv=None) -> int:
         return 0
     device = engine.resolve_device(a.device)
     preset = PRESETS[a.lang]
+    prompt = engine.names_prompt(a.names)
     failed = 0
     slot = claim_gpu(engine.cuda_count(), a.gpu) if device == "cuda" else no_gpu()
     with slot as index:
@@ -92,7 +94,7 @@ def main(argv=None) -> int:
                     det, prob = engine.detect(get(DETECT_MODEL), p)
                     lang = pick_language(det, prob)
                 name = a.model or (PRESETS[lang].model if preset.language is None else preset.model)
-                r = engine.transcribe(get(name), name, p, lang, det, prob)
+                r = engine.transcribe(get(name), name, p, lang, det, prob, prompt=prompt)
                 writers.write(r, out, a.formats)
                 secs = time.time() - t - (loading[0] - l0)
                 log(f"ok {r.id} {lang} {r.duration:.0f}s in {secs:.0f}s ({secs / max(r.duration, 1):.2f} s per s of audio)")
