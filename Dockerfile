@@ -1,5 +1,8 @@
-# CTranslate2 4.x wheels need CUDA 12 + cuDNN 9; ubuntu24.04 ships Python 3.12.
-FROM nvidia/cuda:12.6.3-cudnn-runtime-ubuntu24.04
+# Newest CUDA 12 on purpose, not 13.x:
+# - CTranslate2 4.9's wheel loads libcublas.so.12 (CUDA 13 images ship .so.13 only);
+# - CUDA 13 dropped Pascal GPUs such as the Quadro P4000 (sm_61).
+# Needs an NVIDIA driver that supports CUDA 12.9 or newer (e.g. 580.x). ubuntu24.04 ships Python 3.12.
+FROM nvidia/cuda:12.9.2-cudnn-runtime-ubuntu24.04
 
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg python3 python3-venv ca-certificates \
     && rm -rf /var/lib/apt/lists/*
