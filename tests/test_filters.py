@@ -28,3 +28,13 @@ def test_hallucination_signs():
     assert looks_hallucinated(1.4, -1.3, 0.8)        # not speech, and unsure
     assert not looks_hallucinated(1.5, -0.4, 0.05)   # ordinary speech
     assert not looks_hallucinated(1.5, -1.3, 0.1)    # unsure but speech: keep it
+
+
+def test_prompt_echo():
+    from trawsgrifio.filters import echoes_prompt
+    p = "Owen Tudur Jones, Eisteddfod, Gaiman, Trelew."
+    assert echoes_prompt("Tudur Jones, Eisteddfod, Gaiman, Trelew, Trelew, Trelew, Trelew.", p)
+    assert echoes_prompt("Gaiman, Trelew, Eisteddfod.", p)
+    assert not echoes_prompt("Croeso i Eisteddfod Gaiman eleni, diolch yn fawr.", p)
+    assert not echoes_prompt("Owen Tudur Jones", None)
+    assert echoes_prompt("diolch diolch diolch diolch", None)   # repetition loop without a prompt

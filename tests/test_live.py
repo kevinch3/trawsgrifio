@@ -64,3 +64,9 @@ def test_language_chooser_hysteresis():
     assert c.choose(buf(3)) == "es"     # a dip to 0.3 inside Spanish doesn't flip it
     assert c.choose(buf(3)) == "cy"     # clearly not Spanish
     assert c.choose(buf(3)) == "cy"     # 0.5 isn't enough to switch back
+
+
+def test_soft_len_cuts_long_speech_at_last_gap():
+    c = cutter_with([(0, 6.5), (6.8, 8)], soft_len=5)
+    assert c.cut(buf(8)) == ("speech", 0, int(6.5 * SR))
+    assert cutter_with([(0, 3), (3.3, 8)], soft_len=5).cut(buf(8)) is None   # first part too short yet

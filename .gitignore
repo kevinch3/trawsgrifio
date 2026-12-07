@@ -4,3 +4,6 @@ __pycache__/
 dist/
 *.egg-info/
 .pytest_cache/
+.archify/
+tools/eval-results.md
+tools/run_eval_kpc.sh

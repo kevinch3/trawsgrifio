@@ -37,3 +37,16 @@ def looks_hallucinated(compression_ratio: float, avg_logprob: float, no_speech_p
     very repetitive text ("mefodd mefodd mefodd ...", compression ratio above 2.4, Whisper's threshold),
     or a segment Whisper itself thinks is probably not speech and is unsure of."""
     return compression_ratio > 2.4 or (no_speech_prob > 0.6 and avg_logprob < -1.0)
+
+
+def echoes_prompt(text: str, prompt: str | None) -> bool:
+    """Whisper sometimes prints its prompt back over near-silence ("Gaiman, Trelew, Trelew, Trelew...").
+    True when most of the line's words come from the names prompt, or one word repeats 4+ times in a row."""
+    words = [w.strip(".,;:!?¡¿\"'()").lower() for w in text.split()]
+    words = [w for w in words if w]
+    if any(words[i] == words[i + 1] == words[i + 2] == words[i + 3] for i in range(len(words) - 3)):
+        return True
+    if not prompt or len(words) < 3:
+        return False
+    vocab = {w.strip(".,;:").lower() for w in prompt.split()}
+    return sum(w in vocab for w in words) / len(words) >= 0.6

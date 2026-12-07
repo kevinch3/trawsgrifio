@@ -115,3 +115,20 @@ def test_names_prompt(tmp_path):
     f = tmp_path / "names.txt"
     f.write_text("Owen Tudur Jones\nAmado Nervo\n\n")
     assert engine.names_prompt(f"@{f}") == "Owen Tudur Jones, Amado Nervo."
+
+
+def test_glossary_selects_by_context(tmp_path):
+    from trawsgrifio import glossary
+    g = tmp_path / "g.tsv"
+    g.write_text("term\tkind\tweight\tyears\tcollections\n"
+                 "Eisteddfod\tterm\t1000\t\t\n"
+                 "Gaiman\tplace\t999\t\t\n"
+                 "Billy Hughes\tperson\t16\t2018\tchubut\n"
+                 "Owen Tudur Jones\tperson\t1\t2019\tchubut\n"
+                 "Ana Pérez\tperson\t3\t1990\ttrevelin\n")
+    p = glossary.prompt(str(g), "2019 Ceremonia Corona del Poeta - Owen Tudur Jones", "Meirion Griffiths")
+    assert p.startswith("Meirion Griffiths, Eisteddfod, Gaiman, Owen Tudur Jones")   # --names first, then base, then named
+    assert "Ana Pérez" not in p                     # no match to the context and rare
+    assert glossary.prompt(None, "x", None) is None
+    tiny = glossary.select(glossary.load(g), "", budget=8)
+    assert sum(glossary.tokens(t) + 1 for t in tiny) <= 8
