@@ -209,6 +209,8 @@ def main():
              "ins_es": statistics.mean([r["live"]["ins"] for r in rows if r["kind"] == "es" and "live" in r] or [float("nan")]),
              "lag_med": lags[len(lags) // 2] if lags else float("nan"),
              "lag_p90": lags[int(len(lags) * 0.9)] if lags else float("nan"),
+             "slow": sum(x > 6 for x in lags) / max(len(lags), 1),   # share of captions later than 6 s
+             "lag_max": lags[-1] if lags else float("nan"),
              "loops": sum(r["loops"] for r in rows),
              "names": (lambda n: f"{n[1]}/{n[0]}")([sum(x) for x in zip(*[r["names"] for r in rows if "names" in r])] or [0, 0])}
         s["redo"], run_live.redo = getattr(run_live, "redo", 0), 0
