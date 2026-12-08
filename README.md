@@ -66,9 +66,18 @@ Speed, int8, on a Quadro P4000: about 0.2–0.3 s of work per second of audio on
 ## Live captions
 
 `trawsgrifio live SOURCE` transcribes as people speak. A phrase is printed when the speaker pauses, or, once
-it is 5 s long (`--soft-len`), at its last short gap. Measured on a Quadro P4000 with 28 minutes of ceremony
-speech: captions appear a median 2.8 s after the words (90 % within 4.3 s), 1.2 word-error points behind
-file mode on Spanish.
+it is 5 s long (`--soft-len`), at its last short gap.
+
+With `--lang auto` (the default), one model does everything: Bangor's Welsh model detects the language of each
+phrase and transcribes Welsh and Spanish alike. It needs one model in memory (about 2 GB of GPU memory).
+Measured on a Quadro P4000 with 28 minutes of ceremony speech:
+- captions appear a median 2.7 s after the words (90 % within 3.8 s);
+- 99.5 % of words go out labelled with the right language;
+- Spanish is 2.2 word-error points behind turbo in file mode.
+
+How one model keeps up:
+- language detection and transcription share one pass of the audio encoder;
+- Spanish phrases get the previous Spanish caption, and a short Spanish sentence with accents, as a prompt.
 
 ```sh
 trawsgrifio live "srt://0.0.0.0:9000?mode=listener"   # OBS, or a phone app, sending SRT to this machine
@@ -80,10 +89,14 @@ trawsgrifio live talk.m4a --out captions.txt          # a file played at real-ti
 
 With Docker, pass the port or the sound device through the wrapper:
 `TRAWSGRIFIO_DOCKER_ARGS="-p 9000:9000/udp" trawsgrifio-docker live "srt://0.0.0.0:9000?mode=listener"`.
-`--lang auto` (the default) picks Welsh or Spanish phrase by phrase; `--names "A, B"` or
-`--glossary FILE.tsv --context TEXT` give the models names to spell; `--pause` sets how much silence ends a
-phrase. With two GPUs, `--parallel` runs both models on every phrase and chooses afterwards (about 0.15 s
-less lag in our tests, for the cost of both GPUs).
+Options:
+- `--names "A, B"`, or `--glossary FILE.tsv --context TEXT`: names for the model to spell.
+- `--pause`: how much silence ends a phrase.
+- `--two-models`: the previous setup. Whisper turbo detects the language and transcribes Spanish (0.6 % fewer
+  invented words and 1 point better on Spanish), and the Welsh model transcribes Welsh. Needs about 3 GB.
+- `--parallel`, with two GPUs: runs both models on every phrase and chooses afterwards.
+
+File mode takes `--one-model` too: `trawsgrifio talk.m4a --lang auto --one-model`.
 
 ## JSON output
 

@@ -107,3 +107,26 @@ def detect(model, src: Path) -> tuple[str, float]:
         audio.cut(src, 0, wav, 30)
         _, info = model.transcribe(str(wav), **DECODE)
         return info.language, info.language_probability
+
+
+def share_encoder(model, on: bool = True):
+    """Let language detection and transcription of the same audio share one encoder pass.
+
+    faster-whisper encodes the audio once in detect_language and again in transcribe. With this, the second
+    call reuses the first result when the (padded) features are identical; otherwise it encodes as usual.
+    """
+    if not hasattr(model, "_encode_uncached"):
+        model._encode_uncached, model._enc_cache = model.encode, (None, None)
+
+        def encode(features):
+            if not model._share:
+                return model._encode_uncached(features)
+            key = (features.shape, hash(features.tobytes()))
+            if model._enc_cache[0] != key:
+                model._enc_cache = (key, model._encode_uncached(features))
+            else:
+                model._enc_hits = getattr(model, "_enc_hits", 0) + 1
+            return model._enc_cache[1]
+
+        model.encode = encode
+    model._share = on

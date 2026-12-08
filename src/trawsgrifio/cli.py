@@ -41,6 +41,8 @@ def parse(argv=None):
     ap.add_argument("--format", default="json,vtt", help="comma list of json,vtt,srt,txt (json is always written)")
     ap.add_argument("--ids", help="file of ids (one per line or comma-separated), looked up in --audio-dir")
     ap.add_argument("--audio-dir", default="audio")
+    ap.add_argument("--one-model", action="store_true",
+                    help="with --lang auto: the Welsh model detects the language and transcribes Spanish too")
     ap.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
     ap.add_argument("--gpu", type=int, help="use this GPU index only (default: first free one)")
     ap.add_argument("--threads", type=int, default=0, help="CPU threads (0: library default)")
@@ -94,9 +96,10 @@ def main(argv=None) -> int:
                 t, l0 = time.time(), loading[0]
                 lang, det, prob = preset.language, None, None
                 if lang is None:
-                    det, prob = engine.detect(get(DETECT_MODEL), p)
+                    det, prob = engine.detect(get(PRESETS["cy"].model if a.one_model else DETECT_MODEL), p)
                     lang = pick_language(det, prob)
-                name = a.model or (PRESETS[lang].model if preset.language is None else preset.model)
+                name = a.model or (PRESETS["cy"].model if a.one_model else
+                                   PRESETS[lang].model if preset.language is None else preset.model)
                 prompt = glossary.prompt(a.glossary, f"{a.context} {p.stem}", engine.names_prompt(a.names))
                 r = engine.transcribe(get(name), name, p, lang, det, prob, prompt=prompt)
                 writers.write(r, out, a.formats)

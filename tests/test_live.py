@@ -99,3 +99,18 @@ def test_parallel_mode_chooses_after_both_models():
     es.p_es, es.detected = 0.65, "en"          # chosen Spanish, but turbo transcribed as English: redo
     lang, segs = pipe._both(buf(3))
     assert lang == "es" and segs[0].text == "es text es" and pipe.redo == 1
+
+
+def test_one_model_uses_the_welsh_model_for_both_languages():
+    from trawsgrifio.live import LiveConfig, Pipeline
+    cy, es = object(), object()
+    pipe = Pipeline({"cy": cy, "es": es}, "auto", LiveConfig(one_model=True))
+    assert pipe.models["es"] is cy and pipe.chooser.detector is cy
+
+
+def test_one_model_prompt_and_context_per_language():
+    from trawsgrifio.live import ONE_MODEL, ES_STYLE_PROMPT, LiveConfig, Pipeline
+    pipe = Pipeline({"cy": object(), "es": object()}, "auto", LiveConfig(**ONE_MODEL), prompt="Owen Tudur Jones.")
+    pipe.prev = {"es": "frase anterior", "cy": "brawddeg flaenorol"}
+    assert pipe._prompt("es") == f"{ES_STYLE_PROMPT} Owen Tudur Jones. frase anterior"
+    assert pipe._prompt("cy") == "Owen Tudur Jones."          # no Spanish prompt, no context for Welsh

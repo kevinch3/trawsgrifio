@@ -38,3 +38,10 @@ def test_prompt_echo():
     assert not echoes_prompt("Croeso i Eisteddfod Gaiman eleni, diolch yn fawr.", p)
     assert not echoes_prompt("Owen Tudur Jones", None)
     assert echoes_prompt("diolch diolch diolch diolch", None)   # repetition loop without a prompt
+
+
+def test_clean_verbatim_drops_fillers_false_starts_and_doubles():
+    from trawsgrifio.filters import clean_verbatim
+    assert clean_verbatim("¿qué significa esto? Ymm, hay tres coron- coronaciones") == "¿qué significa esto? hay tres coronaciones"
+    assert clean_verbatim("que va va cambiando") == "que va cambiando"
+    assert clean_verbatim("no, no lo sé, eh, y e iglesia") == "no, no lo sé, y e iglesia"

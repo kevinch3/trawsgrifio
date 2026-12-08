@@ -8,3 +8,4 @@ dist/
 tools/eval-results.md
 tools/run_eval_kpc.sh
 tools/run_round4_kpc.sh
+tools/run_round_kpc.sh

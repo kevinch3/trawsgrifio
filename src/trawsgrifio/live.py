@@ -94,7 +94,11 @@ class LanguageChooser:
     def choose(self, audio: np.ndarray) -> str:
         if len(audio) < self.short:
             return self.last
-        _, _, probs = self.detector.detect_language(audio=audio)
+        if getattr(self.detector, "_share", False):
+            # transcribe() drops the last feature frame; do the same so its encoder pass can be reused
+            _, _, probs = self.detector.detect_language(features=self.detector.feature_extractor(audio)[..., :-1])
+        else:
+            _, _, probs = self.detector.detect_language(audio=audio)
         return self.decide(dict(probs).get("es", 0.0), len(audio))
 
     def decide(self, p_es: float, samples: int) -> str:
@@ -133,6 +137,11 @@ class LiveConfig:
     to_cy: float = 0.2
     short: float = 1.5
     parallel: bool = False      # run both models on every phrase (one per GPU) and choose afterwards
+    one_model: bool = False     # the Welsh model detects the language and transcribes Spanish too
+    clean_es: bool = False      # drop fillers, false starts and doubled words from Spanish captions
+    shared_encoder: bool = False  # detection and transcription share one encoder pass
+    es_prompt: str = ""         # extra prompt for Spanish phrases (e.g. a sentence in edited Spanish spelling)
+    context_langs: str = "cy,es"  # languages whose previous caption is passed as context (when context is on)
 
 
 @dataclass
@@ -149,11 +158,22 @@ class Caption:
         return self.waited + self.work
 
 
+# Settings tuned for one-model mode on the live bench (tools/eval_live.py, 2026-12-08).
+ES_STYLE_PROMPT = "Transcripción en español, con tildes y puntuación: más, también, poesía."
+ONE_MODEL = dict(one_model=True, to_cy=0.05, shared_encoder=True, context=True, context_langs="es",
+                 es_prompt=ES_STYLE_PROMPT)
+
+
 class Pipeline:
     """The live loop without I/O: feed() 16 kHz float32 blocks, get finished captions back."""
 
     def __init__(self, models: dict, lang: str, cfg: LiveConfig, prompt: str | None = None):
+        if cfg.one_model:  # one model for both languages: it also does the language detection
+            models = {"cy": models["cy"], "es": models["cy"]}
         self.models, self.lang, self.cfg, self.prompt = models, lang, cfg, prompt
+        for m in {id(m): m for m in models.values()}.values():
+            if hasattr(m, "encode"):
+                engine.share_encoder(m, cfg.shared_encoder)
         self.cutter = Cutter(make_vad(cfg.vad_silence_ms, cfg.vad_pad_ms), cfg.pause, cfg.max_len,
                              min_len=cfg.min_len, long_pause=cfg.long_pause, soft_len=cfg.soft_len)
         self.chooser = (LanguageChooser(models["es"], cfg.short, cfg.to_es, cfg.to_cy) if lang == "auto" else None)
@@ -182,8 +202,12 @@ class Pipeline:
             self.buf, self.offset = self.buf[e:], self.offset + e
         return out
 
+    def _base_prompt(self, lang: str) -> str | None:
+        return " ".join(x for x in (self.cfg.es_prompt if lang == "es" else None, self.prompt) if x) or None
+
     def _prompt(self, lang: str) -> str | None:
-        return " ".join(x for x in (self.prompt, self.prev.get(lang) if self.cfg.context else None) if x) or None
+        ctx = self.prev.get(lang) if self.cfg.context and lang in self.cfg.context_langs.split(",") else None
+        return " ".join(x for x in (self._base_prompt(lang), ctx) if x) or None
 
     def _run(self, lang: str, audio: np.ndarray, language: str | None):
         segs, info = self.models[lang].transcribe(audio, language=language, initial_prompt=self._prompt(lang),
@@ -214,7 +238,9 @@ class Pipeline:
             segs, _ = self._run(lang, audio, lang)
         text = " ".join(g.text.strip() for g in segs if not filters.is_junk(g.text)
                         and not filters.looks_hallucinated(g.compression_ratio, g.avg_logprob, g.no_speech_prob))
-        if not text or filters.echoes_prompt(text, self.prompt):
+        if text and lang == "es" and self.cfg.clean_es:
+            text = filters.clean_verbatim(text)
+        if not text or filters.echoes_prompt(text, self._base_prompt(lang)):
             return None
         self.prev[lang] = text[-200:]
         return Caption((self.offset + s) / SR, (self.offset + e) / SR, text, lang,
@@ -248,6 +274,10 @@ def parse(argv):
     ap.add_argument("--max-len", type=float, default=15.0, help="longest utterance before a forced cut (s)")
     ap.add_argument("--soft-len", type=float, default=5.0,
                     help="once a phrase is this long, cut it at the last short gap (s, 0 = off)")
+    ap.add_argument("--one-model", action="store_true",
+                    help="(default with --lang auto) the Welsh model alone detects and transcribes both languages")
+    ap.add_argument("--two-models", action="store_true",
+                    help="--lang auto with turbo for detection and Spanish, the Welsh model for Welsh")
     ap.add_argument("--parallel", action="store_true",
                     help="--lang auto with 2+ GPUs: Welsh on one GPU, Spanish on another, both on every phrase")
     ap.add_argument("--no-realtime", action="store_true", help="read a file as fast as possible (testing)")
@@ -264,7 +294,12 @@ def main(argv=None) -> int:
     device = engine.resolve_device(a.device)
     is_file = Path(a.source).exists()
     out = open(a.out, "a", encoding="utf-8") if a.out else None
-    cfg = LiveConfig(pause=a.pause, max_len=a.max_len, soft_len=a.soft_len, parallel=a.parallel)
+    if a.one_model and (a.parallel or a.two_models):
+        sys.exit("--one-model excludes --two-models and --parallel")
+    # one model is the default for --lang auto (measured: same lag, 1 GB less GPU memory, better Welsh)
+    a.one_model = a.lang == "auto" and not (a.two_models or a.parallel)
+    cfg = LiveConfig(pause=a.pause, max_len=a.max_len, soft_len=a.soft_len, parallel=a.parallel,
+                     **(ONE_MODEL if a.one_model else {}))
 
     def emit(c: Caption, t_start: float) -> None:
         line = f"[{hms(c.start)}] {c.text}"
@@ -282,10 +317,12 @@ def main(argv=None) -> int:
     second = claim_gpu(count, 1) if a.parallel else no_gpu()
     with slot as index, second as index2:
         models = {}
-        for lang in langs:
+        for lang in (["cy"] if a.one_model and a.lang == "auto" else langs):
             where = index2 if a.parallel and lang == "es" else index
             print(f"loading {names[lang]} ({lang}) on {device}:{where}", file=sys.stderr, flush=True)
             models[lang] = engine.load(names[lang], device, a.threads, where)
+        if a.one_model and a.lang == "auto":
+            models["es"] = models["cy"]
         from . import glossary
         prompt = glossary.prompt(a.glossary, a.context, engine.names_prompt(a.names))
         if prompt:

@@ -50,3 +50,19 @@ def echoes_prompt(text: str, prompt: str | None) -> bool:
         return False
     vocab = {w.strip(".,;:").lower() for w in prompt.split()}
     return sum(w in vocab for w in words) / len(words) >= 0.6
+
+
+# Verbatim habits of the Welsh model, unwanted in Spanish captions: fillers ("Ymm", "eh"), false starts
+# ("coron- coronación") and doubled words ("va va"). Not used on Welsh, where "ym" is a word.
+FILLER = re.compile(r"^(y+m+|m{2,}|e{2,}|eh+m*|ah+|hm+)[,.…]*$", re.I)
+
+
+def clean_verbatim(text: str) -> str:
+    out: list[str] = []
+    for w in text.split():
+        if FILLER.match(w) or (len(w) > 1 and w.endswith("-")):
+            continue
+        if out and out[-1].isalpha() and out[-1].lower() == w.strip(",.…;:!?").lower():
+            continue  # "va va"; "no, no" keeps its comma and both words
+        out.append(w)
+    return " ".join(out)
