@@ -132,3 +132,28 @@ def test_glossary_selects_by_context(tmp_path):
     assert glossary.prompt(None, "x", None) is None
     tiny = glossary.select(glossary.load(g), "", budget=8)
     assert sum(glossary.tokens(t) + 1 for t in tiny) <= 8
+
+
+def _run_auto(monkeypatch, tmp_path, *flags):
+    """File mode with --lang auto on a fake Spanish file; returns (models loaded, (model, lang) transcribed)."""
+    from trawsgrifio import cli
+    loaded, done = [], []
+    monkeypatch.setattr(engine, "resolve_device", lambda d: "cpu")
+    monkeypatch.setattr(engine, "load", lambda name, *a, **k: loaded.append(name) or name)
+    monkeypatch.setattr(engine, "detect", lambda model, p: ("es", 0.9))
+    monkeypatch.setattr(engine, "transcribe", lambda model, name, p, lang, *a, **k:
+                        done.append((model, lang)) or NS(id=p.stem, duration=10.0))
+    monkeypatch.setattr(writers, "write", lambda *a, **k: None)
+    f = tmp_path / "talk.wav"
+    f.write_bytes(b"")
+    assert cli.main([str(f), "--lang", "auto", "--out", str(tmp_path / "out"), *flags]) == 0
+    return loaded, done
+
+
+def test_file_mode_one_model_detects_and_transcribes_with_the_welsh_model(monkeypatch, tmp_path):
+    from trawsgrifio.presets import DETECT_MODEL, PRESETS
+    loaded, done = _run_auto(monkeypatch, tmp_path, "--one-model")
+    assert loaded == [PRESETS["cy"].model]                     # turbo never loaded
+    assert done == [(PRESETS["cy"].model, "es")]               # Spanish, transcribed by the Welsh model
+    loaded, done = _run_auto(monkeypatch, tmp_path)
+    assert loaded == [DETECT_MODEL] and done == [(PRESETS["es"].model, "es")]  # default file mode: turbo
