@@ -65,8 +65,10 @@ Speed, int8, on a Quadro P4000: about 0.2–0.3 s of work per second of audio on
 
 ## Live captions
 
-`trawsgrifio live SOURCE` transcribes as people speak. Each phrase is printed when the speaker pauses, about
-1–2 s later on a Quadro P4000 (up to `--max-len`, 15 s, during long unbroken speech).
+`trawsgrifio live SOURCE` transcribes as people speak. A phrase is printed when the speaker pauses, or, once
+it is 5 s long (`--soft-len`), at its last short gap. Measured on a Quadro P4000 with 28 minutes of ceremony
+speech: captions appear a median 2.8 s after the words (90 % within 4.3 s), 1.2 word-error points behind
+file mode on Spanish.
 
 ```sh
 trawsgrifio live "srt://0.0.0.0:9000?mode=listener"   # OBS, or a phone app, sending SRT to this machine
@@ -78,7 +80,10 @@ trawsgrifio live talk.m4a --out captions.txt          # a file played at real-ti
 
 With Docker, pass the port or the sound device through the wrapper:
 `TRAWSGRIFIO_DOCKER_ARGS="-p 9000:9000/udp" trawsgrifio-docker live "srt://0.0.0.0:9000?mode=listener"`.
-`--lang` is `cy` or `es` (no `auto` in live mode); `--pause` sets how much silence ends a phrase.
+`--lang auto` (the default) picks Welsh or Spanish phrase by phrase; `--names "A, B"` or
+`--glossary FILE.tsv --context TEXT` give the models names to spell; `--pause` sets how much silence ends a
+phrase. With two GPUs, `--parallel` runs both models on every phrase and chooses afterwards (about 0.15 s
+less lag in our tests, for the cost of both GPUs).
 
 ## JSON output
 

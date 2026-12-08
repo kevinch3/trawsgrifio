@@ -96,6 +96,7 @@ def lang_at(spans: list[tuple[float, str]], t: float) -> str | None:
 def run_live(models, cfg: LiveConfig, kind: str, audio: np.ndarray, prompt: str | None):
     """Replay through Pipeline; returns captions with simulated lag."""
     pipe = Pipeline(models, "auto", cfg, prompt)
+    run_live.redo = getattr(run_live, "redo", 0)
     clock, caps = 0.0, []
     blocks = [audio[i:i + BLOCK] for i in range(0, len(audio), BLOCK)] + [None]
     fed = 0
@@ -107,6 +108,7 @@ def run_live(models, cfg: LiveConfig, kind: str, audio: np.ndarray, prompt: str 
         clock = max(clock, available) + (time.time() - t0)
         for c in out:
             caps.append((c, clock - c.end))
+    run_live.redo += pipe.redo
     return caps
 
 
@@ -121,6 +123,7 @@ def main():
     ap.add_argument("--configs", required=True)
     ap.add_argument("--out", default="eval-out")
     ap.add_argument("--gpu", type=int, default=0)
+    ap.add_argument("--gpu2", type=int, help="GPU for the Spanish model in configs with \"parallel\": true")
     ap.add_argument("--names", help="as trawsgrifio --names")
     ap.add_argument("--glossary", help="as trawsgrifio --glossary; each clip's \"context\" field selects terms")
     a = ap.parse_args()
@@ -132,6 +135,8 @@ def main():
     terms = glossary.load(a.glossary) if a.glossary else []
 
     models = {lg: engine.load(PRESETS[lg].model, "cuda", 0, a.gpu) for lg in ("cy", "es")}
+    parallel_models = ({"cy": models["cy"], "es": engine.load(PRESETS["es"].model, "cuda", 0, a.gpu2)}
+                       if a.gpu2 is not None else None)
     audio, refs, base = {}, {}, {}
     cache = out / "offline.json"
     cached = json.loads(cache.read_text()) if cache.exists() else {}
@@ -156,7 +161,9 @@ def main():
         rows, lags, by_kind = [], [], {}
         for c in clips:
             clip_prompt = glossary.prompt(a.glossary, c.get("context", ""), prompt) if a.glossary else prompt
-            caps = run_live(models, cfg, c["kind"], audio[c["id"]], clip_prompt)
+            if cfg.parallel and not parallel_models:
+                sys.exit("parallel configs need --gpu2")
+            caps = run_live(parallel_models if cfg.parallel else models, cfg, c["kind"], audio[c["id"]], clip_prompt)
             hyp = " ".join(x.text for x, _ in caps)
             lags += [lag for _, lag in caps]
             ref_text, spans = refs.get(c["id"], (None, []))
@@ -204,6 +211,7 @@ def main():
              "lag_p90": lags[int(len(lags) * 0.9)] if lags else float("nan"),
              "loops": sum(r["loops"] for r in rows),
              "names": (lambda n: f"{n[1]}/{n[0]}")([sum(x) for x in zip(*[r["names"] for r in rows if "names" in r])] or [0, 0])}
+        s["redo"], run_live.redo = getattr(run_live, "redo", 0), 0
         summary.append(s)
         print("  ".join(f"{k}={v:.3f}" if isinstance(v, float) else f"{k}={v}" for k, v in s.items()), flush=True)
     (out / "summary.json").write_text(json.dumps(summary, indent=1))

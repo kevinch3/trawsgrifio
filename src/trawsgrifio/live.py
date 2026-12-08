@@ -92,9 +92,14 @@ class LanguageChooser:
         self.detector, self.short, self.to_es, self.to_cy, self.last = detector, int(short * SR), to_es, to_cy, first
 
     def choose(self, audio: np.ndarray) -> str:
-        if len(audio) >= self.short:
-            _, _, probs = self.detector.detect_language(audio=audio)
-            p_es = dict(probs).get("es", 0.0)
+        if len(audio) < self.short:
+            return self.last
+        _, _, probs = self.detector.detect_language(audio=audio)
+        return self.decide(dict(probs).get("es", 0.0), len(audio))
+
+    def decide(self, p_es: float, samples: int) -> str:
+        """The hysteresis rule alone, for when p(es) is already known (parallel mode)."""
+        if samples >= self.short:
             if self.last == "cy" and p_es >= self.to_es:
                 self.last = "es"
             elif self.last == "es" and p_es < self.to_cy:
@@ -118,7 +123,7 @@ class LiveConfig:
     max_len: float = 15.0       # longest phrase before a forced cut (s)
     min_len: float = 0.0        # shorter phrases wait for more speech...
     long_pause: float = 1.5     # ...unless the silence after them is this long (s)
-    soft_len: float = 0.0       # once a phrase is this long, cut at the last short gap inside it (0 = off)
+    soft_len: float = 5.0       # once a phrase is this long, cut at the last short gap inside it (0 = off)
     vad_silence_ms: int = 300   # VAD: gap that splits speech spans
     vad_pad_ms: int = 200       # VAD: padding around speech
     beam_size: int = 5
@@ -127,6 +132,7 @@ class LiveConfig:
     to_es: float = 0.6          # language hysteresis, see LanguageChooser
     to_cy: float = 0.2
     short: float = 1.5
+    parallel: bool = False      # run both models on every phrase (one per GPU) and choose afterwards
 
 
 @dataclass
@@ -153,6 +159,13 @@ class Pipeline:
         self.chooser = (LanguageChooser(models["es"], cfg.short, cfg.to_es, cfg.to_cy) if lang == "auto" else None)
         self.buf, self.offset, self.prev = np.zeros(0, np.float32), 0, {}
         self.decode = {**engine.DECODE, "beam_size": cfg.beam_size, "temperature": list(cfg.temperature)}
+        self.redo = 0  # parallel mode: phrases chosen as Spanish that turbo had heard as another language
+        self.pool = None
+        if cfg.parallel and lang == "auto":
+            from concurrent.futures import ThreadPoolExecutor
+            # one fixed thread per model: CTranslate2 fails ("CUDA ... invalid argument") when a thread
+            # that has used one GPU later runs a model on another
+            self.pool = {lg: ThreadPoolExecutor(1) for lg in ("cy", "es")}
 
     def feed(self, block: np.ndarray | None) -> list[Caption]:
         """block=None marks the end of the stream: whatever speech is left is transcribed."""
@@ -169,11 +182,36 @@ class Pipeline:
             self.buf, self.offset = self.buf[e:], self.offset + e
         return out
 
+    def _prompt(self, lang: str) -> str | None:
+        return " ".join(x for x in (self.prompt, self.prev.get(lang) if self.cfg.context else None) if x) or None
+
+    def _run(self, lang: str, audio: np.ndarray, language: str | None):
+        segs, info = self.models[lang].transcribe(audio, language=language, initial_prompt=self._prompt(lang),
+                                                  **self.decode)
+        return list(segs), info
+
+    def _both(self, audio: np.ndarray):
+        """Parallel mode: Welsh and Spanish at once (one model per GPU). Turbo runs without a fixed language,
+        so the same pass gives p(es) for the choice and, usually, the Spanish text."""
+        cy = self.pool["cy"].submit(self._run, "cy", audio, "cy")
+        es = self.pool["es"].submit(self._run, "es", audio, None)
+        es_segs, es_info = es.result()
+        cy_segs, _ = cy.result()
+        lang = self.chooser.decide(dict(es_info.all_language_probs or []).get("es", 0.0), len(audio))
+        if lang == "cy":
+            return lang, cy_segs
+        if es_info.language != "es":   # turbo heard another language: redo with Spanish fixed
+            self.redo += 1
+            es_segs, _ = self.pool["es"].submit(self._run, "es", audio, "es").result()
+        return lang, es_segs
+
     def _transcribe(self, s: int, e: int) -> Caption | None:
         t0, audio = time.time(), self.buf[s:e]
-        lang = self.chooser.choose(audio) if self.chooser else self.lang
-        prompt = " ".join(x for x in (self.prompt, self.prev.get(lang) if self.cfg.context else None) if x) or None
-        segs, _ = self.models[lang].transcribe(audio, language=lang, initial_prompt=prompt, **self.decode)
+        if self.pool:
+            lang, segs = self._both(audio)
+        else:
+            lang = self.chooser.choose(audio) if self.chooser else self.lang
+            segs, _ = self._run(lang, audio, lang)
         text = " ".join(g.text.strip() for g in segs if not filters.is_junk(g.text)
                         and not filters.looks_hallucinated(g.compression_ratio, g.avg_logprob, g.no_speech_prob))
         if not text or filters.echoes_prompt(text, self.prompt):
@@ -208,6 +246,10 @@ def parse(argv):
     ap.add_argument("--context", default="", help='the event, e.g. "Eisteddfod del Chubut 2026, Seremoni\'r Gadair"')
     ap.add_argument("--pause", type=float, default=0.6, help="seconds of silence that end an utterance")
     ap.add_argument("--max-len", type=float, default=15.0, help="longest utterance before a forced cut (s)")
+    ap.add_argument("--soft-len", type=float, default=5.0,
+                    help="once a phrase is this long, cut it at the last short gap (s, 0 = off)")
+    ap.add_argument("--parallel", action="store_true",
+                    help="--lang auto with 2+ GPUs: Welsh on one GPU, Spanish on another, both on every phrase")
     ap.add_argument("--no-realtime", action="store_true", help="read a file as fast as possible (testing)")
     ap.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
     ap.add_argument("--gpu", type=int)
@@ -222,7 +264,7 @@ def main(argv=None) -> int:
     device = engine.resolve_device(a.device)
     is_file = Path(a.source).exists()
     out = open(a.out, "a", encoding="utf-8") if a.out else None
-    cfg = LiveConfig(pause=a.pause, max_len=a.max_len)
+    cfg = LiveConfig(pause=a.pause, max_len=a.max_len, soft_len=a.soft_len, parallel=a.parallel)
 
     def emit(c: Caption, t_start: float) -> None:
         line = f"[{hms(c.start)}] {c.text}"
@@ -233,12 +275,17 @@ def main(argv=None) -> int:
         if not a.no_realtime:  # how far the caption trails the speaker
             print(f"  {c.lang} lag {time.time() - t_start - c.end:.1f}s", file=sys.stderr, flush=True)
 
-    slot = claim_gpu(engine.cuda_count(), a.gpu) if device == "cuda" else no_gpu()
-    with slot as index:
+    if a.parallel and (a.lang != "auto" or device != "cuda" or engine.cuda_count() < 2):
+        sys.exit("--parallel needs --lang auto and two GPUs")
+    count = engine.cuda_count() if device == "cuda" else 0
+    slot = claim_gpu(count, a.gpu if not a.parallel else 0) if device == "cuda" else no_gpu()
+    second = claim_gpu(count, 1) if a.parallel else no_gpu()
+    with slot as index, second as index2:
         models = {}
         for lang in langs:
-            print(f"loading {names[lang]} ({lang}) on {device}", file=sys.stderr, flush=True)
-            models[lang] = engine.load(names[lang], device, a.threads, index)
+            where = index2 if a.parallel and lang == "es" else index
+            print(f"loading {names[lang]} ({lang}) on {device}:{where}", file=sys.stderr, flush=True)
+            models[lang] = engine.load(names[lang], device, a.threads, where)
         from . import glossary
         prompt = glossary.prompt(a.glossary, a.context, engine.names_prompt(a.names))
         if prompt:

@@ -70,3 +70,32 @@ def test_soft_len_cuts_long_speech_at_last_gap():
     c = cutter_with([(0, 6.5), (6.8, 8)], soft_len=5)
     assert c.cut(buf(8)) == ("speech", 0, int(6.5 * SR))
     assert cutter_with([(0, 3), (3.3, 8)], soft_len=5).cut(buf(8)) is None   # first part too short yet
+
+
+def test_parallel_mode_chooses_after_both_models():
+    from types import SimpleNamespace as NS
+    from trawsgrifio.live import LiveConfig, Pipeline
+
+    class Model:
+        def __init__(self, lang, detected, p_es):
+            self.lang, self.detected, self.p_es, self.calls = lang, detected, p_es, []
+
+        def transcribe(self, audio, language=None, **kw):
+            self.calls.append(language)
+            text = f"{self.lang} text {language}"
+            seg = NS(text=text, compression_ratio=1.2, avg_logprob=-0.2, no_speech_prob=0.0)
+            info = NS(language=language or self.detected,
+                      all_language_probs=[("es", self.p_es), ("cy", 1 - self.p_es)] if language is None else None)
+            return iter([seg]), info
+
+    cy, es = Model("cy", "cy", 0.0), Model("es", "es", 0.9)
+    pipe = Pipeline({"cy": cy, "es": es}, "auto", LiveConfig(parallel=True))
+    lang, segs = pipe._both(buf(3))
+    assert lang == "es" and segs[0].text == "es text None" and cy.calls == ["cy"] and pipe.redo == 0
+
+    es.p_es, es.detected = 0.1, "en"           # clearly not Spanish: Welsh text wins
+    assert pipe._both(buf(3))[0] == "cy"
+
+    es.p_es, es.detected = 0.65, "en"          # chosen Spanish, but turbo transcribed as English: redo
+    lang, segs = pipe._both(buf(3))
+    assert lang == "es" and segs[0].text == "es text es" and pipe.redo == 1
